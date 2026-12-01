@@ -20,7 +20,12 @@ Estado do repositório local:
 
 - Repositório Git criado em `main`, commit inicial `chore: baseline do projeto`.
 - `.gitignore` atualizado com `supabase/.temp/` e artefactos de diagnóstico.
-- **Não existe** `supabase/config.toml`, `.env` nem token de acesso (`~/.supabase`).
+- `supabase/config.toml` criado com `supabase init` (Postgres 17, alinhado com o remoto).
+- **Não existe** `.env` versionável. O Windows Credential Manager tem uma entrada
+  `Supabase CLI:supabase`, mas o token está inválido/expirado
+  (`supabase projects list` → `Invalid access token`).
+- O shim `supabase.ps1` do npm está quebrado; usar `supabase.cmd` ou
+  `npx --no-install supabase ...`.
 - **Não existe** pasta `test/` nem CI.
 
 ## 2. Verificações realizadas (só leitura)
@@ -197,19 +202,27 @@ Caminhos usados:
 
 Opção A — CLI (recomendada):
 
+O CLI 3.2.0 é um binário nativo (não usa Docker). O `link` é obrigatório para
+obter a ligação IPv4 via pooler; sem ele o `db dump` falha com
+`IPv6 is not supported on your current network`.
+
 ```powershell
-# 1. autenticar (abre o browser)
-node "C:\Users\Dell\AppData\Roaming\npm\node_modules\supabase\dist\supabase.js" login
+# 1. autenticar (abre o browser e pede a password da BD no link)
+npx --no-install supabase login
 
-# 2. ligar o projeto (cria supabase/.temp, já ignorado pelo Git)
-node "C:\Users\Dell\AppData\Roaming\npm\node_modules\supabase\dist\supabase.js" link --project-ref hrrfiduoaupeijqiwpux
+# 2. ligar o projeto (cria/atualiza supabase/.temp, já ignorado pelo Git)
+npx --no-install supabase link --project-ref hrrfiduoaupeijqiwpux
 
-# 3. exportar apenas o esquema (pede a password da BD)
-node "C:\Users\Dell\AppData\Roaming\npm\node_modules\supabase\dist\supabase.js" db dump --linked -f supabase/schema.sql
+# 3. exportar apenas o esquema (sem dados pessoais)
+npx --no-install supabase db dump --linked -f supabase/schema.sql
 
 # 4. comparar migrações locais com o remoto
-node "C:\Users\Dell\AppData\Roaming\npm\node_modules\supabase\dist\supabase.js" migration list
+npx --no-install supabase migration list
 ```
+
+> Se o `npx` não estiver disponível, usar
+> `supabase.cmd ...` (o `supabase.ps1` está quebrado) ou
+> `node "C:\Users\Dell\AppData\Roaming\npm\node_modules\supabase\dist\supabase.js" ...`.
 
 Opção B — SQL Editor (sem partilhar password):
 
@@ -225,6 +238,7 @@ Opção B — SQL Editor (sem partilhar password):
 - [x] Inventário do código e das migrações.
 - [x] Repositório Git + commit inicial.
 - [x] Script de inspeção read-only.
+- [x] Criar `supabase/config.toml` com o CLI 3.2.0.
 - [ ] Obter o DDL real (`schema.sql`) via Opção A ou B.
 - [ ] Gerar migração de baseline e confirmar com `supabase db diff`.
 - [ ] Congelar `flutter analyze` como referência (Fase 2).
