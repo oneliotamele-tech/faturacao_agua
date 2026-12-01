@@ -184,8 +184,10 @@ existente tende a falhar; não foi observada uma via RLS de overwrite direto.
 
 ### `202611212159_clientes_nome_email.sql`
 
-- Adiciona `clientes.nome` e `clientes.email`.
-- Versão antiga de `aprovar_cliente` com **senha fixa `123456`** (substituída).
+- Adiciona `clientes.nome` e `clientes.email` e faz um backfill genérico.
+- Versão antiga de `aprovar_cliente` com senha fixa (substituída pela versão
+  segura). A função e os updates com um email pessoal foram **removidos** desta
+  migração a 30/11/2026; o commit histórico anterior ainda os contém.
 
 ### `202611221905_secure_account_approval.sql`
 
@@ -286,6 +288,11 @@ está instalado nesta máquina; por isso o reset não foi executado aqui.
   avisa que agrupa por `data_emissao`).
 - **Sem histórico de migrações remoto**: o CLI não consegue distinguir o que já
   foi aplicado; ver §8 antes de qualquer `db push`.
+- **Histórico Git antigo contém PII/segredo**: a versão anterior de
+  `202611212159_clientes_nome_email.sql` tinha um email pessoal e uma password
+  fixa. Foram removidos do HEAD, mas continuam nos commits antigos. Antes de
+  publicar/partilhar o repositório, reescrever o histórico (`git filter-repo`)
+  e considerar o email/password como comprometidos.
 
 ## 10. Como reproduzir/atualizar o snapshot
 
