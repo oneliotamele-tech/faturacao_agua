@@ -55,3 +55,13 @@ openapi_rest.json
 openapi_status.txt
 tables.txt
 gitinit.txt
+gitstatus.txt
+grepout.txt
+grepadmin.txt
+grepstatus.txt
+colprobe.txt
+colprobe2.txt
+curlstatus.txt
+authsettings.json
+profiles_probe.json
+root_probe.json
