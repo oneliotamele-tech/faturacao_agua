@@ -165,7 +165,11 @@ Risco principal: `documentos` permite `insert` anónimo em qualquer caminho
 não existe política de `update`, um `upsert` que tente substituir um objeto
 existente tende a falhar; não foi observada uma via RLS de overwrite direto.
 
-## 6. Funções e políticas versionadas
+## 6. Migrações históricas (antes do baseline)
+
+Estas quatro migrações foram aplicadas manualmente no SQL Editor (não há
+histórico `supabase_migrations` no remoto). O schema final está no baseline §8;
+as entradas abaixo servem para contexto histórico.
 
 ### `202611211921_fix_profiles_rls.sql`
 
