@@ -1,6 +1,9 @@
 -- Inspeção read-only do esquema Supabase (Fase 0).
 -- Executar no SQL Editor do dashboard e exportar os resultados.
 -- Não altera dados nem estruturas.
+--
+-- NOTA: executar cada bloco numerado em separado; o SQL Editor devolve apenas
+-- o resultado do último SELECT de cada execução.
 
 -- 0. Versão do servidor
 select version();
