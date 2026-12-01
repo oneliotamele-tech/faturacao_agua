@@ -1,0 +1,3 @@
+-- Intentionally empty.
+-- Do not version production data or personal information.
+-- Add local-only demo data here when `supabase db reset` needs fixtures.
