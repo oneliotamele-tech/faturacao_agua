@@ -37,6 +37,10 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>A câmara é usada para fotografar o contador da água e os comprovativos de pagamento.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>O acesso às fotografias é usado para anexar faturas, comprovativos e documentos de adesão.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

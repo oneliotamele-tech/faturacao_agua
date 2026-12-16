@@ -5,6 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
+import 'upload_utils.dart';
+import 'money_input.dart';
+import 'tema_app.dart';
 
 class AnexarFaturaPage extends StatefulWidget {
   final String? clienteIdForcado;
@@ -23,6 +26,22 @@ class _AnexarFaturaPageState extends State<AnexarFaturaPage> {
   File? _imagemArquivo;
   DateTime? _dataVencimento;
   bool _isUploading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _recuperarImagemPerdida();
+  }
+
+  /// Recupera a imagem se o Android destruiu a atividade durante a escolha.
+  Future<void> _recuperarImagemPerdida() async {
+    final imagem = await recuperarFotoPerdida(_picker);
+    if (imagem == null || !mounted) return;
+    setState(() {
+      _imagem = imagem;
+      _imagemArquivo = kIsWeb ? null : File(imagem.path);
+    });
+  }
 
   Future<void> _escolherImagem() async {
     final imagem = await _picker.pickImage(
@@ -54,15 +73,13 @@ class _AnexarFaturaPageState extends State<AnexarFaturaPage> {
   void _mostrarErro(String mensagem) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(mensagem), backgroundColor: Colors.red),
+      SnackBar(content: Text(mensagem), backgroundColor: CoresApp.perigo),
     );
   }
 
   Future<void> _anexarFatura() async {
     final numero = _numeroController.text.trim();
-    final valor = double.tryParse(
-      _valorController.text.trim().replaceAll(',', '.'),
-    );
+    final valor = parseMznAmount(_valorController.text);
 
     if (numero.isEmpty) {
       _mostrarErro('Informe o número da fatura.');
@@ -100,14 +117,30 @@ class _AnexarFaturaPageState extends State<AnexarFaturaPage> {
         clienteId = cliente['id'] as String;
       }
 
-      final extensao = _imagem!.name.split('.').last;
+      final extensao = imageFileExtension(_imagem!.name);
       final caminho = '${user.id}/${const Uuid().v4()}.$extensao';
+      final uploadOptions = imageUploadOptions(_imagem!.name);
+      final tamanhoBytes = await tamanhoImagemBytes(_imagem!);
+      if (tamanhoBytes > maxOperationalImageBytes) {
+        _mostrarErro('A imagem excede o limite de 50 MB.');
+        return;
+      }
 
-      if (kIsWeb) {
-        final bytes = await _imagem!.readAsBytes();
-        await supabase.storage.from('faturas').uploadBinary(caminho, bytes);
-      } else {
-        await supabase.storage.from('faturas').upload(caminho, _imagemArquivo!);
+      try {
+        await validarUploadOperacional('faturas', tamanhoBytes);
+        if (kIsWeb) {
+          final bytes = await _imagem!.readAsBytes();
+          await supabase.storage
+              .from('faturas')
+              .uploadBinary(caminho, bytes, fileOptions: uploadOptions);
+        } else {
+          await supabase.storage
+              .from('faturas')
+              .upload(caminho, _imagemArquivo!, fileOptions: uploadOptions);
+        }
+      } catch (e) {
+        _mostrarErro('Falha no envio da imagem: ${mensagemErroUpload(e)}');
+        return;
       }
 
       await supabase.from('faturas_anexadas').insert({
@@ -122,7 +155,7 @@ class _AnexarFaturaPageState extends State<AnexarFaturaPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Fatura anexada para análise.'),
-          backgroundColor: Colors.green,
+          backgroundColor: CoresApp.sucesso,
         ),
       );
       Navigator.pop(context, true);
@@ -143,81 +176,165 @@ class _AnexarFaturaPageState extends State<AnexarFaturaPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Anexar Fatura')),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            TextField(
-              controller: _numeroController,
-              decoration: const InputDecoration(
-                labelText: 'Número da fatura',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _valorController,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              decoration: const InputDecoration(
-                labelText: 'Valor',
-                suffixText: 'MZN',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 16),
-            OutlinedButton.icon(
-              onPressed: _escolherData,
-              icon: const Icon(Icons.calendar_month),
-              label: Text(
-                _dataVencimento == null
-                    ? 'Selecionar vencimento'
-                    : '${_dataVencimento!.day.toString().padLeft(2, '0')}/'
-                          '${_dataVencimento!.month.toString().padLeft(2, '0')}/'
-                          '${_dataVencimento!.year}',
-              ),
-            ),
-            const SizedBox(height: 16),
-            GestureDetector(
-              onTap: _isUploading ? null : _escolherImagem,
-              child: Container(
-                height: 260,
-                decoration: BoxDecoration(
-                  color: Colors.grey[200],
-                  border: Border.all(color: Colors.grey),
-                  borderRadius: BorderRadius.circular(12),
+      appBar: barraAzul(
+        context,
+        titulo: 'Anexar fatura',
+        subtitulo: 'A fatura fica pendente até ser aprovada',
+      ),
+      body: FundoAzul(
+        child: SingleChildScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              CartaoApp(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const CabecalhoSeccao(
+                      titulo: 'Dados da fatura',
+                      descricao:
+                          'O administrador usa estes dados para validar.',
+                      icone: Icons.receipt_long_rounded,
+                    ),
+                    const SizedBox(height: 16),
+                    CampoApp(
+                      controlador: _numeroController,
+                      rotulo: 'Número da fatura',
+                      icone: Icons.tag_rounded,
+                      capitalizacao: TextCapitalization.characters,
+                      semSugestoes: true,
+                    ),
+                    const SizedBox(height: 12),
+                    CampoApp(
+                      controlador: _valorController,
+                      rotulo: 'Valor (MZN)',
+                      icone: Icons.payments_outlined,
+                      tipoTeclado: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      acaoTeclado: TextInputAction.done,
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _escolherData,
+                      icon: const Icon(Icons.calendar_month_rounded, size: 20),
+                      label: Text(
+                        _dataVencimento == null
+                            ? 'Selecionar vencimento'
+                            : 'Vence a '
+                                  '${_dataVencimento!.day.toString().padLeft(2, '0')}/'
+                                  '${_dataVencimento!.month.toString().padLeft(2, '0')}/'
+                                  '${_dataVencimento!.year}',
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(52),
+                        alignment: Alignment.centerLeft,
+                      ),
+                    ),
+                  ],
                 ),
-                child: _imagem == null
-                    ? const Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.receipt_long, size: 48),
-                            SizedBox(height: 8),
-                            Text('Selecionar imagem da fatura'),
-                          ],
-                        ),
-                      )
-                    : kIsWeb
-                    ? Image.network(_imagem!.path, fit: BoxFit.contain)
-                    : Image.file(_imagemArquivo!, fit: BoxFit.contain),
               ),
-            ),
-            const SizedBox(height: 24),
-            SizedBox(
-              height: 50,
-              child: FilledButton(
-                onPressed: _isUploading ? null : _anexarFatura,
-                child: _isUploading
-                    ? const CircularProgressIndicator(color: Colors.white)
-                    : const Text('Anexar Fatura'),
+              const SizedBox(height: 14),
+              CartaoApp(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const CabecalhoSeccao(
+                      titulo: 'Fotografia da fatura',
+                      descricao: 'Nítida, com o número e o valor visíveis.',
+                      icone: Icons.photo_camera_outlined,
+                    ),
+                    const SizedBox(height: 14),
+                    _seletorImagem(),
+                  ],
+                ),
               ),
-            ),
-          ],
+              const SizedBox(height: 18),
+              BotaoPrincipal(
+                rotulo: 'Anexar fatura',
+                icone: Icons.upload_rounded,
+                carregando: _isUploading,
+                aoPremir: _anexarFatura,
+              ),
+            ],
+          ),
         ),
+      ),
+    );
+  }
+
+  Widget _seletorImagem() {
+    return GestureDetector(
+      onTap: _isUploading ? null : _escolherImagem,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        height: 240,
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          gradient: _imagem == null
+              ? const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFFF9FCFF), CoresApp.neblina],
+                )
+              : null,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: CoresApp.borda, width: 1.2),
+        ),
+        child: _imagem == null
+            ? Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Container(
+                    width: 56,
+                    height: 56,
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      shape: BoxShape.circle,
+                      boxShadow: SombrasApp.cartao,
+                    ),
+                    child: const Icon(
+                      Icons.add_photo_alternate_outlined,
+                      color: CoresApp.azul,
+                      size: 26,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Selecionar imagem da fatura',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Toque para abrir a galeria',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              )
+            : Stack(
+                fit: StackFit.expand,
+                children: [
+                  kIsWeb
+                      ? Image.network(_imagem!.path, fit: BoxFit.contain)
+                      : Image.file(_imagemArquivo!, fit: BoxFit.contain),
+                  Positioned(
+                    right: 10,
+                    top: 10,
+                    child: Material(
+                      color: Colors.white,
+                      shape: const CircleBorder(),
+                      elevation: 2,
+                      child: IconButton(
+                        tooltip: 'Trocar imagem',
+                        onPressed: _escolherImagem,
+                        icon: const Icon(Icons.edit_outlined, size: 19),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
       ),
     );
   }

@@ -1,6 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'editar_registo_dialog.dart';
 import 'gestao_cliente_colaborador_page.dart';
+import 'gota_carregamento.dart';
+import 'leitura_inicial.dart';
+import 'nova_conta_dialog.dart';
+import 'pedidos_e_lixeira.dart';
+import 'upload_utils.dart';
+import 'tema_app.dart';
 
 class ColaboradorPage extends StatefulWidget {
   const ColaboradorPage({super.key});
@@ -26,12 +33,29 @@ class _ColaboradorPageState extends State<ColaboradorPage> {
     try {
       final supabase = Supabase.instance.client;
 
-      final data = await supabase
-          .from('clientes')
-          .select(
-            'id, codigo_cliente, endereco, profile_id, nome, email, profiles(nome, email)',
-          )
-          .order('codigo_cliente');
+      List<Map<String, dynamic>> data;
+      try {
+        data = await supabase
+            .from('clientes')
+            .select(
+              'id, codigo_cliente, endereco, profile_id, nome, email, '
+              'leitura_inicial, profiles(nome, email, telefone)',
+            )
+            .order('codigo_cliente');
+      } on PostgrestException catch (e) {
+        // O painel continua a funcionar antes de a migração da leitura
+        // inicial estar aplicada.
+        if (e.code != '42703' && !e.message.contains('leitura_inicial')) {
+          rethrow;
+        }
+        data = await supabase
+            .from('clientes')
+            .select(
+              'id, codigo_cliente, endereco, profile_id, nome, email, '
+              'profiles(nome, email, telefone)',
+            )
+            .order('codigo_cliente');
+      }
 
       final listaFinal = List<Map<String, dynamic>>.from(data).map((cliente) {
         final cliMap = Map<String, dynamic>.from(cliente);
@@ -60,7 +84,7 @@ class _ColaboradorPageState extends State<ColaboradorPage> {
       if (mounted) {
         setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Erro: $e'), backgroundColor: Colors.red),
+          SnackBar(content: Text('Erro: $e'), backgroundColor: CoresApp.perigo),
         );
       }
     }
@@ -94,217 +118,266 @@ class _ColaboradorPageState extends State<ColaboradorPage> {
     super.dispose();
   }
 
-  void _adicionarCliente() {
-    final nome = TextEditingController();
-    final email = TextEditingController();
-    final telefone = TextEditingController();
-    final endereco = TextEditingController();
-
-    showDialog(
+  Future<void> _adicionarCliente() async {
+    final dados = await showDialog<NovaContaDados>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Sugerir Novo Cliente'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nome,
-                decoration: const InputDecoration(labelText: 'Nome'),
-              ),
-              TextField(
-                controller: email,
-                decoration: const InputDecoration(labelText: 'Email'),
-              ),
-              TextField(
-                controller: telefone,
-                decoration: const InputDecoration(labelText: 'Telefone'),
-              ),
-              TextField(
-                controller: endereco,
-                decoration: const InputDecoration(labelText: 'Endereço'),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancelar'),
-          ),
-          TextButton(
-            onPressed: () async {
-              final nomeTrim = nome.text.trim();
-              final emailTrim = email.text.trim();
-              final telefoneTrim = telefone.text.trim();
-              final enderecoTrim = endereco.text.trim();
-
-              if (nomeTrim.isEmpty ||
-                  emailTrim.isEmpty ||
-                  telefoneTrim.isEmpty ||
-                  enderecoTrim.isEmpty) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text(
-                      'Preencha o nome, email, telefone e endereço.',
-                    ),
-                    backgroundColor: Colors.orange,
-                  ),
-                );
-                return;
-              }
-
-              if (!emailTrim.contains('@') || !emailTrim.contains('.')) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Introduza um endereço de email válido.'),
-                    backgroundColor: Colors.orange,
-                  ),
-                );
-                return;
-              }
-
-              Navigator.pop(context);
-              try {
-                final supabase = Supabase.instance.client;
-                await supabase.from('solicitacoes_adesao').insert({
-                  'nome': nomeTrim,
-                  'email': emailTrim,
-                  'telefone': telefoneTrim,
-                  'endereco': enderecoTrim,
-                  'documento_url': 'criado_pelo_colaborador.jpg',
-                  'tipo_conta': 'client',
-                  'estado': 'pendente',
-                });
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Pedido enviado ao Admin!'),
-                      backgroundColor: Colors.green,
-                    ),
-                  );
-                }
-                await _carregarClientes();
-              } catch (e) {
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Erro: $e'),
-                      backgroundColor: Colors.red,
-                    ),
-                  );
-                }
-              }
-            },
-            child: const Text('Enviar Pedido'),
-          ),
-        ],
+      builder: (_) => const NovaContaDialog(
+        titulo: 'Sugerir Novo Cliente',
+        rotuloAcao: 'Enviar Pedido',
+        mostrarEndereco: true,
+        mostrarDocumento: true,
+        mostrarLeituraInicial: true,
       ),
     );
+    if (dados == null || !mounted) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final documentoUrl = dados.documento == null
+          ? ''
+          : await uploadDocumentoAdesao(dados.documento!);
+
+      await Supabase.instance.client.from('solicitacoes_adesao').insert({
+        'nome': dados.nome,
+        'email': dados.email,
+        'telefone': dados.telefone,
+        'endereco': dados.endereco,
+        'documento_url': documentoUrl,
+        'tipo_conta': 'client',
+        'estado': 'pendente',
+        if (dados.leituraAnterior != null)
+          'leitura_inicial': dados.leituraAnterior,
+      });
+
+      if (!mounted) return;
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Pedido enviado ao Admin!'),
+          backgroundColor: CoresApp.sucesso,
+        ),
+      );
+      await _carregarClientes();
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text('Erro: $e'), backgroundColor: CoresApp.perigo),
+      );
+    }
+  }
+
+  /// O colaborador não altera dados diretamente: envia um pedido que fica
+  /// pendente até o administrador aprovar.
+  Future<void> _solicitarAlteracaoCliente(Map<String, dynamic> cli) async {
+    final profile = cli['profiles'] is Map
+        ? Map<String, dynamic>.from(cli['profiles'] as Map)
+        : <String, dynamic>{};
+    final nome = (cli['nome'] ?? profile['nome'] ?? '').toString();
+
+    final dados = await showDialog<AlteracaoDados>(
+      context: context,
+      builder: (_) => EditarRegistoDialog(
+        titulo: 'Solicitar alteração',
+        nome: nome,
+        email: (cli['email'] ?? profile['email'] ?? '').toString(),
+        telefone: (profile['telefone'] ?? '').toString(),
+        endereco: (cli['endereco'] ?? '').toString(),
+        leituraInicial: lerLeituraInicial(cli['leitura_inicial']),
+        mostrarEndereco: true,
+        mostrarLeituraInicial: true,
+        requerAprovacao: true,
+      ),
+    );
+    if (dados == null || !mounted) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await pedirAlteracaoRegisto(
+        entidade: 'clientes',
+        registoId: cli['id'].toString(),
+        dadosNovos: dados.paraMapa(
+          incluirEndereco: true,
+          incluirLeituraInicial: true,
+        ),
+        motivo: dados.motivo,
+      );
+      if (!mounted) return;
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Pedido enviado ao administrador para aprovação.'),
+          backgroundColor: CoresApp.sucesso,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Erro: ${mensagemErroPedido(e)}'),
+          backgroundColor: CoresApp.perigo,
+        ),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_isLoading) return const Center(child: CircularProgressIndicator());
+    if (_isLoading) {
+      return const Center(
+        child: GotaCarregamento(mensagem: 'A carregar clientes...'),
+      );
+    }
 
+    final vazio = _clientesFiltrados.isEmpty;
     return Scaffold(
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: TextField(
-              controller: _pesquisaController,
-              onChanged: _filtrarClientes,
-              decoration: InputDecoration(
-                labelText: 'Pesquisar cliente',
-                prefixIcon: const Icon(Icons.search),
-                suffixIcon: _pesquisaController.text.isEmpty
-                    ? null
-                    : IconButton(
-                        onPressed: () {
-                          _pesquisaController.clear();
-                          _filtrarClientes('');
-                        },
-                        icon: const Icon(Icons.clear),
-                      ),
-                border: const OutlineInputBorder(),
-              ),
-            ),
-          ),
-          Expanded(
-            child: _clientesFiltrados.isEmpty
-                ? Center(
-                    child: Text(
-                      _clientes.isEmpty
-                          ? 'Nenhum cliente registado.'
-                          : 'Nenhum cliente corresponde à pesquisa.',
-                    ),
-                  )
-                : RefreshIndicator(
-                    onRefresh: _carregarClientes,
-                    child: ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-                      itemCount: _clientesFiltrados.length,
-                      itemBuilder: (context, index) {
-                        final cli = _clientesFiltrados[index];
-                        final nomeExibicao = cli['nome_exibicao'] ?? 'Sem Nome';
-
-                        return Card(
-                          child: ListTile(
-                            leading: const Icon(
-                              Icons.person,
-                              color: Colors.blue,
-                              size: 40,
-                            ),
-                            title: Text(
-                              nomeExibicao,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            subtitle: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Código: ${cli['codigo_cliente']} | '
-                                  '${cli['endereco'] ?? 'Sem endereço'}',
-                                ),
-                                if (cli['email_exibicao'] != null &&
-                                    cli['email_exibicao'].toString().isNotEmpty)
-                                  Text(
-                                    'Email: ${cli['email_exibicao']}',
-                                    style: TextStyle(
-                                      color: Colors.grey[700],
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                            trailing: const Icon(Icons.arrow_forward_ios),
-                            onTap: () {
-                              Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => GestaoClienteColaboradorPage(
-                                    clienteId: cli['id'],
-                                    nomeCliente: nomeExibicao,
-                                  ),
-                                ),
-                              );
-                            },
-                          ),
-                        );
+      backgroundColor: Colors.transparent,
+      body: RefreshIndicator(
+        onRefresh: _carregarClientes,
+        child: ListView.builder(
+          padding: const EdgeInsets.fromLTRB(12, 14, 12, 96),
+          physics: const AlwaysScrollableScrollPhysics(),
+          itemCount: vazio ? 2 : _clientesFiltrados.length + 1,
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              final total = _clientesFiltrados.length;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    CampoPesquisa(
+                      controlador: _pesquisaController,
+                      dica: 'Pesquisar por nome, código ou endereço',
+                      aoAlterar: _filtrarClientes,
+                      aoLimpar: () {
+                        _pesquisaController.clear();
+                        _filtrarClientes('');
                       },
                     ),
+                    const SizedBox(height: 12),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Text(
+                        total == 0
+                            ? 'Sem resultados'
+                            : total == 1
+                            ? '1 cliente'
+                            : '$total clientes',
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            if (vazio) {
+              return EstadoVazio(
+                icone: _clientes.isEmpty
+                    ? Icons.people_outline_rounded
+                    : Icons.search_off_rounded,
+                titulo: _clientes.isEmpty
+                    ? 'Ainda sem clientes'
+                    : 'Nada encontrado',
+                mensagem: _clientes.isEmpty
+                    ? 'Os clientes da empresa aparecem aqui assim que forem '
+                          'aprovados.'
+                    : 'Nenhum cliente corresponde à pesquisa.',
+              );
+            }
+
+            final cli = _clientesFiltrados[index - 1];
+            final nomeExibicao = (cli['nome_exibicao'] ?? 'Sem Nome')
+                .toString();
+            final email = cli['email_exibicao']?.toString() ?? '';
+
+            return CartaoApp(
+              margem: const EdgeInsets.symmetric(vertical: 5),
+              padding: const EdgeInsets.fromLTRB(12, 12, 10, 12),
+              aoTocar: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => GestaoClienteColaboradorPage(
+                      clienteId: cli['id'],
+                      nomeCliente: nomeExibicao,
+                    ),
                   ),
-          ),
-        ],
+                );
+              },
+              child: Row(
+                children: [
+                  AvatarLetra(nome: nomeExibicao),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          nomeExibicao,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: CoresApp.marinho,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          'Código ${cli['codigo_cliente']} · '
+                          '${cli['endereco'] ?? 'Sem endereço'}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            height: 1.3,
+                            color: CoresApp.tintaSuave,
+                          ),
+                        ),
+                        if (email.isNotEmpty)
+                          Text(
+                            email,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              height: 1.3,
+                              color: CoresApp.tintaSuave,
+                            ),
+                          ),
+                        Text(
+                          'Leitura inicial: '
+                          '${switch (lerLeituraInicial(cli['leitura_inicial'])) {
+                            null => 'por indicar',
+                            final valor => '${formatarLeituraInicial(valor)} m³',
+                          }}',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            height: 1.3,
+                            color: CoresApp.tintaSuave,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Solicitar alteração',
+                    onPressed: () => _solicitarAlteracaoCliente(cli),
+                    icon: const Icon(Icons.edit_outlined, size: 20),
+                  ),
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    size: 22,
+                    color: CoresApp.tintaSuave,
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
       ),
       floatingActionButton: FloatingActionButton(
         onPressed: _adicionarCliente,
         tooltip: 'Sugerir Novo Cliente',
-        backgroundColor: Colors.blue,
-        foregroundColor: Colors.white,
-        child: const Icon(Icons.add),
+        child: const Icon(Icons.add_rounded),
       ),
     );
   }

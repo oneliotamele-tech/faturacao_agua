@@ -3,8 +3,19 @@
     
     <!-- Permissão para a app aceder à Internet -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Permissão para tirar fotos com a câmara -->
-    <uses-permission android:name="android.permission.CAMERA" />
+    <!--
+      Não declaramos `android.permission.CAMERA`: o image_picker abre a
+      aplicação de câmara do sistema e, no Android 11+, declarar a permissão
+      sem a pedir em tempo de execução faz o sistema terminar a app ao abrir a
+      câmara. A câmara passa a ser uma funcionalidade opcional (tablets sem
+      câmara continuam a poder instalar a app e usar a galeria).
+    -->
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
 
     <application
         android:label="Faturação de Água"
@@ -15,6 +26,7 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:taskAffinity=""
+            android:alwaysRetainTaskState="true"
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"

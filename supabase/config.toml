@@ -187,7 +187,7 @@ enable_manual_linking = false
 minimum_password_length = 6
 # Passwords that do not meet the following requirements will be rejected as weak. Supported values
 # are: `letters_digits`, `lower_upper_letters_digits`, `lower_upper_letters_digits_symbols`
-password_requirements = ""
+password_requirements = "lower_upper_letters_digits_symbols"
 
 # Configure passkey sign-ins.
 # [auth.passkey]
@@ -256,6 +256,21 @@ otp_expiry = 3600
 # [auth.email.template.invite]
 # subject = "You have been invited"
 # content_path = "./supabase/templates/invite.html"
+
+# Email de definição/recuperação de senha usado quando o administrador cria
+# uma conta ou quando o utilizador toca em "Esqueci-me da password".
+# Inclui o código de 6 dígitos (`{{ .Token }}`) que a app valida no diálogo de
+# recuperação, além do link (`{{ .ConfirmationURL }}`).
+[auth.email.template.recovery]
+subject = "Definir senha - Faturação de Água"
+content_path = "./supabase/templates/recovery.html"
+
+# Email enviado pelo `signInWithOtp` usado na confirmação de acesso depois do
+# login Google. Tem de incluir `{{ .Token }}` para o utilizador receber o código
+# de 6 dígitos que a app pede (sem ele só viria o link).
+[auth.email.template.magic_link]
+subject = "Código de confirmação - Faturação de Água"
+content_path = "./supabase/templates/magic_link.html"
 
 # Uncomment to customize notification email template
 # [auth.email.notification.password_changed]
