@@ -11,3 +11,6 @@ key.properties
 client_access*.json
 leituras_schema_probe.json
 remote_summary.json
+worker_notificacoes/.dev.vars
+worker_notificacoes/.wrangler/
+worker_notificacoes/node_modules/

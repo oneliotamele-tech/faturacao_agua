@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "385765749957",
+    "project_id": "faturacao-agua",
+    "storage_bucket": "faturacao-agua.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:385765749957:android:f3da73d274e6fd7c7b6cac",
+        "android_client_info": {
+          "package_name": "com.example.faturacao_agua"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDoxo0RSA5J3yOOw_q49jhGf5ghsJ26N94"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

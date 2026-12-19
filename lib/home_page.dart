@@ -23,6 +23,9 @@ import 'gota_carregamento.dart';
 import 'separadores_faturas.dart';
 import 'tarifa_agua.dart';
 import 'tema_app.dart';
+import 'notificacoes.dart';
+import 'notificacoes_page.dart';
+import 'notificacoes_service.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -51,6 +54,11 @@ class _HomePageState extends State<HomePage>
   StreamSubscription<AuthState>? _authSubscription;
   bool _aTerminarSessao = false;
 
+  /// Notificações por ler (contador do sino) e subscrições das mensagens FCM.
+  int _naoLidas = 0;
+  StreamSubscription<MensagemNotificacao>? _notificacoesPrimeiroPlano;
+  StreamSubscription<MensagemNotificacao>? _notificacoesAbertas;
+
   /// Separadores do painel do cliente: Pendentes → Aprovadas → Rejeitadas.
   late final TabController _tabFaturas;
   int _indiceGrupoFaturas = 0;
@@ -63,9 +71,6 @@ class _HomePageState extends State<HomePage>
       vsync: this,
     )..addListener(_aoTrocarSeparadorFaturas);
 
-    // Se a sessão terminar (refresh token inválido, logout noutro
-    // dispositivo, etc.) devolvemos o utilizador ao ecrã de login em vez de
-    // o deixar preso num painel sem dados.
     _authSubscription = Supabase.instance.client.auth.onAuthStateChange.listen((
       data,
     ) {
@@ -80,10 +85,15 @@ class _HomePageState extends State<HomePage>
         _voltarAoLogin(mensagem: 'A sua sessão terminou. Entre novamente.');
       }
     });
+    _notificacoesPrimeiroPlano = NotificacoesService.mensagensEmPrimeiroPlano
+        .listen(_aoReceberNotificacao);
+    _notificacoesAbertas = NotificacoesService.mensagensAbertas.listen(
+      (_) => _abrirNotificacoes(),
+    );
+    _verificarNotificacaoInicial();
     _carregarDados();
   }
 
-  /// Mantém a lista de faturas sincronizada com o separador escolhido.
   void _aoTrocarSeparadorFaturas() {
     if (_indiceGrupoFaturas == _tabFaturas.index) return;
     setState(() => _indiceGrupoFaturas = _tabFaturas.index);
@@ -103,10 +113,11 @@ class _HomePageState extends State<HomePage>
       final user = await _utilizadorAutenticado(supabase.auth);
 
       if (user == null) {
-        // Sem sessão válida: volta ao login em vez de mostrar erro fatal.
         _voltarAoLogin(mensagem: 'Sessão expirada. Entre novamente.');
         return;
       }
+
+      unawaited(NotificacoesService.inicializar());
 
       final estadoEmpresa = Map<String, dynamic>.from(
         await supabase.rpc('obter_estado_empresa_atual') as Map,
@@ -198,8 +209,6 @@ class _HomePageState extends State<HomePage>
               .eq('profile_id', user.id)
               .maybeSingle();
         } on PostgrestException catch (e) {
-          // Compatibilidade enquanto a migração da leitura inicial não estiver
-          // aplicada: o painel continua a funcionar sem o campo.
           if (e.code != '42703' && !e.message.contains('leitura_inicial')) {
             rethrow;
           }
@@ -256,10 +265,6 @@ class _HomePageState extends State<HomePage>
               .toSet();
 
           try {
-            // Consulta por cliente, não apenas pelo autor: o colaborador também
-            // pode pedir a correção e o cliente deve ver o estado pendente. A
-            // policy `pedido_alteracao_select_cliente_leitura_inicial` limita o
-            // resultado aos pedidos de leitura inicial do próprio cliente.
             final pedidosAlteracao = await supabase
                 .from('pedidos_alteracao')
                 .select('dados_novos')
@@ -293,6 +298,7 @@ class _HomePageState extends State<HomePage>
           _isLoading = false;
           _erroCarregamento = null;
         });
+        unawaited(_carregarNaoLidas());
       }
     } catch (e) {
       if (kDebugMode) {
@@ -316,12 +322,6 @@ class _HomePageState extends State<HomePage>
     }
   }
 
-  /// Devolve o utilizador autenticado, aguardando brevemente pela reposição da
-  /// sessão persistida.
-  ///
-  /// O `Supabase.initialize()` recupera a sessão em segundo plano
-  /// (`recoverSession()` não é aguardado), por isso `currentUser` pode estar
-  /// nulo no primeiro frame mesmo com uma sessão guardada no dispositivo.
   Future<User?> _utilizadorAutenticado(GoTrueClient auth) async {
     final atual = auth.currentUser;
     if (atual != null) return atual;
@@ -339,9 +339,10 @@ class _HomePageState extends State<HomePage>
     }
   }
 
-  /// Termina a navegação atual e devolve o utilizador ao ecrã de login.
   void _voltarAoLogin({String? mensagem}) {
     if (!mounted) return;
+
+    unawaited(NotificacoesService.encerrarSessao());
 
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
@@ -373,6 +374,11 @@ class _HomePageState extends State<HomePage>
     } catch (error) {
       auditError = error.toString();
     }
+    try {
+      await NotificacoesService.encerrarSessao();
+    } catch (_) {
+      // Remover o dispositivo das notificações é acessório; o logout continua.
+    }
     await Supabase.instance.client.auth.signOut();
     if (!mounted) return;
 
@@ -389,9 +395,61 @@ class _HomePageState extends State<HomePage>
     ).push(MaterialPageRoute(builder: (_) => DefinicoesPage(role: _role)));
   }
 
+  Future<void> _carregarNaoLidas() async {
+    final uid = Supabase.instance.client.auth.currentUser?.id;
+    if (uid == null) return;
+    try {
+      final total = await Supabase.instance.client
+          .from('notificacoes')
+          .count()
+          .eq('destinatario_id', uid)
+          .eq('lida', false);
+      if (!mounted) return;
+      setState(() => _naoLidas = total);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _naoLidas = 0);
+    }
+  }
+
+  void _aoReceberNotificacao(MensagemNotificacao mensagem) {
+    if (!mounted) return;
+    final texto = [mensagem.titulo, mensagem.corpo]
+        .where((parte) => parte.trim().isNotEmpty)
+        .join(' · ');
+    if (texto.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(texto),
+          backgroundColor: CoresApp.azul,
+          action: SnackBarAction(label: 'Ver', onPressed: _abrirNotificacoes),
+        ),
+      );
+    }
+    unawaited(_carregarNaoLidas());
+  }
+
+  Future<void> _verificarNotificacaoInicial() async {
+    final mensagem = await NotificacoesService.mensagemInicial();
+    if (mensagem == null || !mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _abrirNotificacoes();
+    });
+  }
+
+  Future<void> _abrirNotificacoes() async {
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const NotificacoesPage()));
+    if (!mounted) return;
+    await _carregarNaoLidas();
+  }
+
   @override
   void dispose() {
     _authSubscription?.cancel();
+    _notificacoesPrimeiroPlano?.cancel();
+    _notificacoesAbertas?.cancel();
     _tabFaturas
       ..removeListener(_aoTrocarSeparadorFaturas)
       ..dispose();
@@ -490,10 +548,6 @@ class _HomePageState extends State<HomePage>
     }
   }
 
-  /// Pede ao administrador a correção da leitura da fatura anterior.
-  ///
-  /// O cliente não escreve diretamente em `clientes`: a RPC cria um pedido
-  /// pendente e só a aprovação do administrador altera o valor.
   Future<void> _pedirAlteracaoLeituraInicial() async {
     final clienteId = _clienteId;
     if (clienteId == null) {
@@ -568,12 +622,6 @@ class _HomePageState extends State<HomePage>
     }
   }
 
-  /// Junta as faturas do sistema (`faturas`) e as anexadas
-  /// (`faturas_anexadas`) num único modelo, já filtrado pela pesquisa.
-  ///
-  /// A classificação em Pendentes/Aprovadas/Rejeitadas vem de
-  /// `faturas_cliente.dart`, para o cliente ver as faturas exatamente nos
-  /// mesmos separadores usados pelo colaborador e pelo administrador.
   List<FaturaCliente> _faturasFiltradas() {
     final pesquisa = _pesquisaFaturasController.text.trim().toLowerCase();
     final todas = ordenarFaturas(<FaturaCliente>[
@@ -605,7 +653,6 @@ class _HomePageState extends State<HomePage>
     };
   }
 
-  /// Abre uma imagem guardada no Storage (foto do contador ou fatura anexada).
   Future<void> _verImagemStorage(
     String bucket,
     String? caminho,
@@ -665,7 +712,6 @@ class _HomePageState extends State<HomePage>
     }
   }
 
-  /// Abre o comprovativo de pagamento de uma fatura gerada pela leitura.
   Future<void> _pagarFatura(FaturaCliente fatura) async {
     if (!fatura.podeSerPaga) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -686,7 +732,6 @@ class _HomePageState extends State<HomePage>
     if (atualizou == true && mounted) await _carregarDados();
   }
 
-  /// Gera e guarda o PDF da fatura com os mesmos dados do cartão.
   Future<void> _gerarPdfFatura(FaturaCliente fatura) async {
     try {
       final formatoMoeda = NumberFormat.simpleCurrency(
@@ -741,9 +786,6 @@ class _HomePageState extends State<HomePage>
     }
   }
 
-  /// Cartão único de detalhes da fatura: o cliente vê a mesma informação que o
-  /// administrador e o colaborador em qualquer separador (Pendentes, Aprovadas
-  /// e Rejeitadas), com a foto do contador, a imagem e o PDF sempre à vista.
   Widget _cartaoFaturaCliente(FaturaCliente fatura, NumberFormat formatoMoeda) {
     final cor = switch (fatura.grupo) {
       GrupoFatura.pendente => CoresApp.aviso,
@@ -838,7 +880,6 @@ class _HomePageState extends State<HomePage>
     );
   }
 
-  /// Slivers do separador atual: lista de faturas ou estado vazio.
   List<Widget> _sliversFaturasCliente(
     GrupoFatura grupo,
     List<FaturaCliente> faturas,
@@ -875,7 +916,6 @@ class _HomePageState extends State<HomePage>
     ];
   }
 
-  /// Muda de separador deslizando o dedo para os lados.
   void _alternarSeparadorPorGesto(DragEndDetails detalhes) {
     final velocidade = detalhes.primaryVelocity ?? 0;
     if (velocidade.abs() < 250) return;
@@ -887,7 +927,6 @@ class _HomePageState extends State<HomePage>
     _tabFaturas.animateTo(destino);
   }
 
-  /// Leva o utilizador ao separador onde a fatura acabou de aparecer.
   void _irParaSeparador(GrupoFatura grupo) {
     final indice = gruposSeparadoresFaturas.indexOf(grupo);
     if (indice < 0) return;
@@ -990,9 +1029,6 @@ class _HomePageState extends State<HomePage>
     );
   }
 
-  /// Cabeçalho do painel do cliente: resumo, ações rápidas, título e pesquisa.
-  ///
-  /// Faz parte da área rolável, por isso desaparece quando se rola para baixo.
   Widget _cabecalhoFaturasCliente(
     List<FaturaCliente> faturas,
     NumberFormat formatoMoeda,
@@ -1090,7 +1126,6 @@ class _HomePageState extends State<HomePage>
                           );
                           if (!mounted) return;
                           await _carregarDados();
-                          // A fatura gerada pela leitura entra em "Aprovadas".
                           _irParaSeparador(GrupoFatura.aprovada);
                         },
                       ),
@@ -1109,7 +1144,6 @@ class _HomePageState extends State<HomePage>
                               );
                           if (anexada != true || !mounted) return;
                           await _carregarDados();
-                          // A fatura anexada fica pendente até ser aprovada.
                           _irParaSeparador(GrupoFatura.pendente);
                         },
                       ),
@@ -1150,7 +1184,6 @@ class _HomePageState extends State<HomePage>
     );
   }
 
-  /// Mostra o ponto de partida da primeira fatura e permite pedir correção.
   Widget _cartaoLeituraInicial() {
     final valor = _leituraInicial;
     final textoValor = valor == null
@@ -1215,8 +1248,6 @@ class _HomePageState extends State<HomePage>
     );
   }
 
-  /// Painel do cliente: um único scroll com cabeçalho rolável, separadores
-  /// fixos (Pendentes/Aprovadas/Rejeitadas) e a lista a preencher o ecrã.
   Widget _painelCliente() {
     final formatoMoeda = NumberFormat.simpleCurrency(
       locale: 'pt_MZ',
@@ -1238,7 +1269,6 @@ class _HomePageState extends State<HomePage>
             SliverToBoxAdapter(
               child: _cabecalhoFaturasCliente(faturas, formatoMoeda),
             ),
-            // Separadores fixos: ficam acessíveis enquanto a lista rola.
             SliverPersistentHeader(
               pinned: true,
               delegate: BarraSeparadoresFaturas(
@@ -1464,6 +1494,17 @@ class _HomePageState extends State<HomePage>
             : '${_rotuloConta()} · $_empresaNome',
         acoes: [
           IconButton(
+            tooltip: _naoLidas == 0
+                ? 'Notificações'
+                : 'Notificações ($_naoLidas por ler)',
+            onPressed: _abrirNotificacoes,
+            icon: Badge(
+              isLabelVisible: _naoLidas > 0,
+              label: Text(_naoLidas > 99 ? '99+' : '$_naoLidas'),
+              child: const Icon(Icons.notifications_none_rounded),
+            ),
+          ),
+          IconButton(
             icon: const Icon(Icons.settings_outlined),
             tooltip: 'Definições',
             onPressed: _abrirDefinicoes,
@@ -1512,8 +1553,6 @@ class _HomePageState extends State<HomePage>
     );
   }
 
-  /// Nome do perfil de conta em português, para o cabeçalho não mostrar
-  /// `client`/`admin`.
   String _rotuloConta() {
     return switch (_role) {
       'client' => 'Cliente',
@@ -1525,7 +1564,6 @@ class _HomePageState extends State<HomePage>
   }
 }
 
-/// Ação rápida dentro do cartão de resumo azul (fundo translúcido).
 class _AcaoHero extends StatelessWidget {
   const _AcaoHero({
     required this.icone,

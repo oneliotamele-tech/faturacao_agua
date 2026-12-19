@@ -4,6 +4,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'dart:async';
 import 'home_page.dart';
 import 'registo_page.dart';
+import 'acesso_cliente.dart';
+import 'alterar_password_cliente_page.dart';
 import 'auth_recovery.dart';
 import 'auth_recuperacao_pendente.dart';
 import 'auth_dois_passos.dart';
@@ -313,6 +315,28 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
     });
   }
 
+  /// Abre o ecrã de definição de nova password autorizado pelo administrador.
+  ///
+  /// Quando o cliente termina, o ecrã devolve o identificador usado: o campo
+  /// de entrada fica preenchido para ele iniciar sessão com a nova password.
+  Future<void> _abrirAlteracaoPasswordCliente({
+    required String identificador,
+    DateTime? expiraEm,
+  }) async {
+    final devolvido = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => AlterarPasswordClientePage(
+          identificador: identificador,
+          expiraEm: expiraEm,
+        ),
+      ),
+    );
+    if (!mounted || devolvido == null) return;
+    _emailController.text = devolvido;
+    _ultimoEmailTexto = devolvido;
+    _passwordController.clear();
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -325,33 +349,106 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   }
 
   Future<void> _signIn() async {
-    if (_emailController.text.trim().isEmpty ||
-        _passwordController.text.trim().isEmpty) {
+    final identificador = _emailController.text.trim();
+    final password = _passwordController.text.trim();
+    if (identificador.isEmpty || password.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Por favor, preencha o email e a password.'),
+          content: Text(
+            'Por favor, preencha o email ou número de telefone e a password.',
+          ),
           backgroundColor: CoresApp.aviso,
         ),
       );
       return;
     }
 
+    // Sem "@" é um número de telefone: só existe para clientes e a conta usa
+    // um email interno (nunca mostrado ao cliente).
+    final porTelefone = !pareceEmail(identificador);
     setState(() => _isLoading = true);
     try {
       // Um login com password não depende do código de confirmação do Google:
       // limpamos qualquer pedido pendente antes de autenticar.
       await limparVerificacaoPendente();
       await limparRecuperacaoPendente();
+
+      if (porTelefone) {
+        final EstadoEntradaCliente estado;
+        try {
+          estado = await consultarEstadoEntradaCliente(identificador);
+        } catch (error) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  funcaoRpcEmFalta(error)
+                      ? 'A entrada por número de telefone ainda não está '
+                            'ativa na base de dados. Aplique a migração '
+                            '202612141000_login_telefone_cliente.sql.'
+                      : 'Não foi possível verificar o número: '
+                            '${mensagemErroAcessoCliente(error)}',
+                ),
+                backgroundColor: CoresApp.perigo,
+              ),
+            );
+          }
+          return;
+        }
+        if (!mounted) return;
+        if (!estado.existe) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Não existe nenhuma conta de cliente com este número de '
+                'telefone.',
+              ),
+              backgroundColor: CoresApp.aviso,
+            ),
+          );
+        } else if (estado.pausado) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'A sua conta está pausada. Contacte o administrador da '
+                'empresa.',
+              ),
+              backgroundColor: CoresApp.aviso,
+            ),
+          );
+        } else if (estado.alterarPassword) {
+          // O administrador autorizou a alteração: a password digitada não é
+          // usada — o cliente é levado diretamente a definir a nova.
+          await _abrirAlteracaoPasswordCliente(
+            identificador: normalizarTelefoneLogin(identificador),
+            expiraEm: estado.expiraEm,
+          );
+        } else {
+          await Supabase.instance.client.auth.signInWithPassword(
+            email: emailInternoTelefone(identificador),
+            password: password,
+          );
+          await _irParaPainel();
+        }
+        return;
+      }
+
       await Supabase.instance.client.auth.signInWithPassword(
-        email: _emailController.text.trim(),
-        password: _passwordController.text.trim(),
+        email: identificador,
+        password: password,
       );
       await _irParaPainel();
     } on AuthException catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(mensagemErroRecuperacao(error)),
+            content: Text(
+              porTelefone
+                  ? 'Número de telefone ou password inválidos. Se ainda não '
+                        'definiu a password, peça ao administrador da empresa '
+                        'para autorizar a alteração.'
+                  : mensagemErroRecuperacao(error),
+            ),
             backgroundColor: CoresApp.perigo,
           ),
         );
@@ -373,17 +470,76 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
   // 1. Escolhe entre usar o código que já recebeu (email de criação da conta)
   //    ou pedir um novo email (o que invalida o código anterior).
   Future<void> _pedirCodigo() async {
-    final email = _emailController.text.trim();
-    if (email.isEmpty) {
+    final identificador = _emailController.text.trim();
+    if (identificador.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Insira o seu email primeiro.'),
+          content: Text('Insira o seu email ou número de telefone primeiro.'),
           backgroundColor: CoresApp.aviso,
         ),
       );
       return;
     }
 
+    final porTelefone = !pareceEmail(identificador);
+
+    // O administrador pode ter autorizado a alteração da password: nesse caso
+    // o cliente vai diretamente definir a nova password (sem código nem email).
+    EstadoEntradaCliente? estado;
+    var funcaoEmFalta = false;
+    try {
+      estado = await consultarEstadoEntradaCliente(identificador);
+    } catch (error) {
+      if (!funcaoRpcEmFalta(error)) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'Não foi possível verificar a conta: '
+                '${mensagemErroAcessoCliente(error)}',
+              ),
+              backgroundColor: CoresApp.perigo,
+            ),
+          );
+        }
+        return;
+      }
+      funcaoEmFalta = true;
+    }
+    if (!mounted) return;
+
+    if (estado != null && estado.existe && estado.alterarPassword) {
+      await limparVerificacaoPendente();
+      if (!mounted) return;
+      await _abrirAlteracaoPasswordCliente(
+        identificador: porTelefone
+            ? normalizarTelefoneLogin(identificador)
+            : identificador.toLowerCase(),
+        expiraEm: estado.expiraEm,
+      );
+      return;
+    }
+
+    if (porTelefone) {
+      final mensagem = estado == null || !estado.existe
+          ? 'Não existe nenhuma conta de cliente com este número de telefone.'
+          : estado.pausado
+          ? 'A sua conta está pausada. Contacte o administrador da empresa.'
+          : funcaoEmFalta
+          ? 'A entrada por número de telefone ainda não está ativa na base de '
+                'dados. Aplique a migração '
+                '202612141000_login_telefone_cliente.sql.'
+          : 'A alteração da password por telefone é autorizada pelo '
+                'administrador da empresa. Peça-lhe que clique em "Permitir '
+                'alterar password" no seu registo — a autorização vale 10 '
+                'minutos.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(mensagem), backgroundColor: CoresApp.aviso),
+      );
+      return;
+    }
+
+    final email = identificador;
     final opcao = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -1042,7 +1198,7 @@ class _LoginPageState extends State<LoginPage> with WidgetsBindingObserver {
                             CampoApp(
                               controlador: _emailController,
                               foco: _emailFocus,
-                              rotulo: 'Email',
+                              rotulo: 'Email ou número de telefone',
                               icone: Icons.alternate_email_rounded,
                               tipoTeclado: TextInputType.emailAddress,
                               preencherAutomaticamente: kIsWeb

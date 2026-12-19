@@ -431,6 +431,28 @@ devolvem *could not find the function* e a app mostra a mensagem
 `202611301200_integrity_fixes.sql`: o ramo `p_aprovado = true` deixa de apagar
 definitivamente e passa a mover o registo para `public.lixeira`.
 
+### 7.2 Login por telefone (`202612141000`) e notificações (`202612181000`)
+
+Preparadas depois do reparo do histórico, para aplicar com
+`supabase db push --remote --yes` (confirmar antes com
+`supabase db push --dry-run --remote`).
+
+- `202612141000_login_telefone_cliente.sql`: `profiles.metodo_login`,
+  `password_alteracao_solicitada_em/por`, `solicitacoes_adesao.metodo_login`,
+  helpers `normalizar_telefone_login`/`email_interno_telefone`, índice único
+  de telefone por empresa e as RPCs `aprovar_cliente_seguro` (nova versão),
+  `estado_entrada_cliente`, `definir_password_cliente` e
+  `solicitar_alteracao_password_cliente`.
+- `202612181000_notificacoes_push.sql`: tabelas `dispositivos_tokens`,
+  `notificacoes` e `preferencias_notificacao` (RLS própria em todas), RPCs
+  `guardar_token_dispositivo`, `remover_token_dispositivo`,
+  `criar_notificacao`, `categoria_notificacao` e `notificar_admins_empresa`,
+  mais triggers de notificação em `faturas`, `comprovativos`,
+  `faturas_anexadas`, `pedidos_alteracao`, `solicitacoes_adesao` e
+  `solicitacoes_eliminacao`. O schema público passa a ter **19 tabelas**.
+  Guia da app, do envio FCM e do Cloudflare Worker em
+  `docs/NOTIFICACOES_PUSH.md` e `worker_notificacoes/README.md`.
+
 ## 8. Baseline SQL criado
 
 Ficheiro canónico: `supabase/migrations/202611210000_baseline.sql`.

@@ -11,6 +11,8 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'nova_conta_dialog.dart';
 import 'upload_utils.dart';
+import 'acesso_cliente.dart';
+import 'alteracao_password_admin.dart';
 import 'auth_recovery.dart';
 import 'editar_registo_dialog.dart';
 import 'fatura_pdf.dart';
@@ -276,11 +278,24 @@ class _AdminPageState extends State<AdminPage> {
         (mensagem.contains('column') && mensagem.contains('does not exist'));
   }
 
-  /// Carrega os clientes com o perfil associado. O fallback mantém o dashboard
-  /// operacional enquanto a migração da pausa de contas não estiver aplicada.
+  /// Carrega os clientes com o perfil associado. Os fallbacks mantêm o
+  /// dashboard operacional enquanto as migrações (pausa de contas, entrada por
+  /// telefone) não estiverem aplicadas.
   Future<List<Map<String, dynamic>>> _carregarClientesAdmin(
     SupabaseClient supabase,
   ) async {
+    try {
+      final dados = await supabase
+          .from('clientes')
+          .select(
+            '*, profiles(id, nome, telefone, email, pausado, metodo_login, '
+            'password_alteracao_solicitada_em)',
+          )
+          .order('codigo_cliente');
+      return List<Map<String, dynamic>>.from(dados);
+    } on PostgrestException catch (e) {
+      if (!_colunaEmFalta(e)) rethrow;
+    }
     try {
       final dados = await supabase
           .from('clientes')
@@ -289,12 +304,12 @@ class _AdminPageState extends State<AdminPage> {
       return List<Map<String, dynamic>>.from(dados);
     } on PostgrestException catch (e) {
       if (!_colunaEmFalta(e)) rethrow;
-      final dados = await supabase
-          .from('clientes')
-          .select('*, profiles(id, nome, telefone, email)')
-          .order('codigo_cliente');
-      return List<Map<String, dynamic>>.from(dados);
     }
+    final dados = await supabase
+        .from('clientes')
+        .select('*, profiles(id, nome, telefone, email)')
+        .order('codigo_cliente');
+    return List<Map<String, dynamic>>.from(dados);
   }
 
   /// Carrega as faturas do sistema incluindo o estado de aprovação. O fallback
@@ -677,21 +692,31 @@ class _AdminPageState extends State<AdminPage> {
   }
 
   /// Explica ao administrador (e, por sua vez, à pessoa) como entrar na conta
-  /// recém-criada: link do email ou código de 6 dígitos.
-  Future<void> _mostrarContaCriada(String email) {
+  /// recém-criada: link do email/código de 6 dígitos, ou número de telefone
+  /// (que entra diretamente na definição da password).
+  Future<void> _mostrarContaCriada(String identificador) {
+    final porTelefone = !identificador.contains('@');
     return showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Conta criada'),
         content: SingleChildScrollView(
           child: Text(
-            'A conta de $email já está ativa.\n\n'
-            'Enviámos um email para essa pessoa definir a senha. Ela deve:\n'
-            '1. Abrir o link do email; ou\n'
-            '2. No ecrã de entrada, tocar em "Esqueci-me da password", pedir o '
-            'código e introduzir o código de 6 dígitos do email.\n\n'
-            'Importante: cada novo pedido invalida o código anterior, por isso '
-            'use sempre o email mais recente.',
+            porTelefone
+                ? 'A conta do número $identificador já está ativa.\n\n'
+                      'O cliente deve entrar com o número de telefone e '
+                      'qualquer password (ou tocar em "Esqueci-me da '
+                      'password"): é levado diretamente a definir a nova '
+                      'password. Esta autorização vale 10 minutos; se expirar, '
+                      'use o botão "Permitir alterar password" no registo do '
+                      'cliente.'
+                : 'A conta de $identificador já está ativa.\n\n'
+                      'Enviámos um email para essa pessoa definir a senha. Ela deve:\n'
+                      '1. Abrir o link do email; ou\n'
+                      '2. No ecrã de entrada, tocar em "Esqueci-me da password", pedir o '
+                      'código e introduzir o código de 6 dígitos do email.\n\n'
+                      'Importante: cada novo pedido invalida o código anterior, por isso '
+                      'use sempre o email mais recente.',
           ),
         ),
         actions: [
@@ -808,44 +833,60 @@ class _AdminPageState extends State<AdminPage> {
       'aprovar_cliente_seguro',
       params: {'p_solicitacao_id': id},
     );
-    final email = resultado?.toString().trim() ?? '';
+    final identificador = resultado?.toString().trim() ?? '';
     await _carregarTudo();
 
-    if (!email.contains('@')) {
+    if (identificador.isEmpty) {
       throw StateError(
         'O pedido foi aprovado, mas a migração de configuração segura da senha '
         'ainda não está aplicada. Aplique a migração antes de aprovar outros pedidos.',
       );
     }
 
+    // Contas de telefone devolvem o número (sem "@"): não há email para
+    // enviar — a aprovação deixou a janela de 10 minutos aberta e o cliente é
+    // levado a definir a password ao entrar com o número.
+    if (!identificador.contains('@')) {
+      return identificador;
+    }
+
     try {
-      await enviarEmailDefinicaoSenha(email);
+      await enviarEmailDefinicaoSenha(identificador);
     } catch (error) {
       throw StateError(
         'A conta foi aprovada, mas não foi possível enviar o email para '
-        '$email: ${mensagemErroRecuperacao(error)}. '
+        '$identificador: ${mensagemErroRecuperacao(error)}. '
         'O utilizador pode tentar "Esqueci-me da password".',
       );
     }
 
-    return email;
+    return identificador;
   }
 
   // APROVAR/REJEITAR PEDIDO
   Future<void> _gerirSolicitacao(String id, bool aprovar) async {
     try {
       if (aprovar) {
-        final email = await _aprovarSolicitacaoEEnviarEmail(id);
+        final identificador = await _aprovarSolicitacaoEEnviarEmail(id);
+        final porTelefone = !identificador.contains('@');
         if (mounted) {
           showDialog(
             context: context,
             builder: (context) => AlertDialog(
               title: const Text('Pedido aprovado'),
               content: Text(
-                'Conta criada para $email.\n\n'
-                'Enviámos um email para a pessoa definir a própria senha: pode '
-                'abrir o link ou introduzir o código de 6 dígitos em '
-                '"Esqueci-me da password" no ecrã de entrada.',
+                porTelefone
+                    ? 'Conta criada para o número $identificador.\n\n'
+                          'A autorização para definir a password está aberta '
+                          'durante 10 minutos: o cliente entra com o número e '
+                          'qualquer password (ou toca em "Esqueci-me da '
+                          'password") e é levado diretamente a definir a nova '
+                          'password. Se o tempo expirar, use o botão '
+                          '"Permitir alterar password" no registo do cliente.'
+                    : 'Conta criada para $identificador.\n\n'
+                          'Enviámos um email para a pessoa definir a própria senha: pode '
+                          'abrir o link ou introduzir o código de 6 dígitos em '
+                          '"Esqueci-me da password" no ecrã de entrada.',
               ),
               actions: [
                 TextButton(
@@ -1294,6 +1335,28 @@ class _AdminPageState extends State<AdminPage> {
     } finally {
       motivoController.dispose();
     }
+  }
+
+  // AUTORIZAR ALTERAÇÃO DE PASSWORD (10 minutos)
+  Future<void> _permitirAlteracaoPasswordNoCliente({
+    required String profileId,
+    required String nome,
+    required String identificador,
+  }) async {
+    final autorizado = await permitirAlteracaoPasswordCliente(
+      context: context,
+      profileId: profileId,
+      nome: nome,
+      identificador: identificador,
+    );
+    if (autorizado && mounted) await _carregarTudo();
+  }
+
+  /// Hora no formato HH:mm, usada nas mensagens de autorização.
+  String _horaCurta(DateTime data) {
+    final hora = data.hour.toString().padLeft(2, '0');
+    final minuto = data.minute.toString().padLeft(2, '0');
+    return '$hora:$minuto';
   }
 
   // PAUSAR / REATIVAR CONTA INDIVIDUAL
@@ -2230,6 +2293,20 @@ class _AdminPageState extends State<AdminPage> {
                         : profile['email']?.toString() ?? '';
                     final profileId = profile['id']?.toString();
                     final pausado = profile['pausado'] == true;
+                    final metodoLogin =
+                        profile['metodo_login']?.toString() ?? 'email';
+                    final inicioAutorizacao = lerDataHoraResposta(
+                      profile['password_alteracao_solicitada_em'],
+                    );
+                    final autorizacaoAtiva = alteracaoPasswordAtiva(
+                      inicioAutorizacao,
+                    );
+                    final expiraAutorizacao = expiraAlteracaoPasswordEm(
+                      inicioAutorizacao,
+                    );
+                    final identificadorCliente = metodoLogin == 'telefone'
+                        ? (profile['telefone'] ?? '').toString()
+                        : email;
                     return Card(
                       child: ListTile(
                         leading: const Icon(
@@ -2248,6 +2325,23 @@ class _AdminPageState extends State<AdminPage> {
                             Text('Tel: ${profile['telefone'] ?? 'N/A'}'),
                             Text('Endereço: ${cli['endereco']}'),
                             if (email.isNotEmpty) Text('Email: $email'),
+                            if (metodoLogin == 'telefone')
+                              Text(
+                                'Entra com o telefone: '
+                                '${profile['telefone'] ?? 'N/A'}',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            if (autorizacaoAtiva && expiraAutorizacao != null)
+                              Text(
+                                'Alteração de password autorizada até às '
+                                '${_horaCurta(expiraAutorizacao)}',
+                                style: const TextStyle(
+                                  color: CoresApp.sucesso,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
                             Text(
                               'Leitura inicial: '
                               '${switch (lerLeituraInicial(cli['leitura_inicial'])) {
@@ -2268,6 +2362,21 @@ class _AdminPageState extends State<AdminPage> {
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            if (profileId != null)
+                              IconButton(
+                                tooltip: 'Permitir alterar password (10 min)',
+                                visualDensity: VisualDensity.compact,
+                                icon: const Icon(
+                                  Icons.key_rounded,
+                                  color: CoresApp.marinho,
+                                ),
+                                onPressed: () =>
+                                    _permitirAlteracaoPasswordNoCliente(
+                                      profileId: profileId,
+                                      nome: nome,
+                                      identificador: identificadorCliente,
+                                    ),
+                              ),
                             if (profileId != null)
                               IconButton(
                                 tooltip: pausado

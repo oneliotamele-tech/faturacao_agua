@@ -6,6 +6,7 @@ import 'editar_registo_dialog.dart';
 import 'gota_carregamento.dart';
 import 'login_page.dart';
 import 'pedidos_e_lixeira.dart';
+import 'preferencias_notificacao_page.dart';
 import 'tema_app.dart';
 
 class DefinicoesPage extends StatefulWidget {
@@ -372,6 +373,12 @@ class _DefinicoesPageState extends State<DefinicoesPage> {
     ).push(MaterialPageRoute(builder: (_) => const AlterarPasswordPage()));
   }
 
+  Future<void> _openNotificationPreferences() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const PreferenciasNotificacaoPage()),
+    );
+  }
+
   String _status(String? value) => switch (value) {
     'pendente' => 'A aguardar aprovação',
     'aprovado' || 'aplicado' => 'Aprovado',
@@ -451,6 +458,16 @@ class _DefinicoesPageState extends State<DefinicoesPage> {
                   onTap: _isSaving ? null : _requestCompanyNameChange,
                 ),
               ],
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.notifications_none_rounded),
+                title: const Text('Notificações'),
+                subtitle: const Text(
+                  'Escolha o que quer receber no sino e no telemóvel.',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _openNotificationPreferences,
+              ),
               const Divider(height: 1),
               ListTile(
                 leading: const Icon(Icons.password),

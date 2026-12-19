@@ -216,6 +216,26 @@ void main() {
       expect(pedido.alteracoesPropostas, isEmpty);
     });
 
+    test('um pedido de cliente que entra por telefone é identificado', () {
+      final pedido = consolidarPedidos(
+        adesoes: [
+          {
+            'id': 'a2',
+            'nome': 'Carlos',
+            'email': '',
+            'telefone': '84 123 4567',
+            'tipo_conta': 'client',
+            'metodo_login': 'telefone',
+            'estado': 'pendente',
+            'created_at': '2026-12-03T09:00:00Z',
+          },
+        ],
+      ).single;
+
+      expect(pedido.tipoAcao, 'Adesão de cliente · entrada por telefone');
+      expect(pedido.referencia, 'Carlos');
+    });
+
     test('a eliminação usa o rótulo da entidade', () {
       final pedido = consolidarPedidos(eliminacoes: eliminacoes).single;
 

@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import 'upload_utils.dart';
+import 'acesso_cliente.dart';
 import 'leitura_inicial.dart';
 import 'tema_app.dart';
 
@@ -25,6 +26,14 @@ class _RegistoPageState extends State<RegistoPage> {
   final _leituraInicialController = TextEditingController();
 
   String _tipoConta = 'client'; // 'client' ou 'colaborador'
+
+  /// Como o cliente vai entrar na conta: 'email' (recomendado) ou 'telefone'
+  /// (exclusivo de clientes; o administrador aprova e o cliente define a
+  /// password depois de aprovado).
+  String _metodoLogin = 'email';
+
+  bool get _entradaPorTelefone =>
+      _tipoConta == 'client' && _metodoLogin == 'telefone';
 
   File? _docFile;
   XFile? _docWeb;
@@ -132,21 +141,20 @@ class _RegistoPageState extends State<RegistoPage> {
         'p_leitura_inicial': ?leituraInicial,
       };
 
-      var resultado = Map<String, dynamic>.from(
-        await supabase.rpc(
-          'submeter_solicitacao_empresa_ou_adesao',
-          params: parametros,
-        ),
-      );
+      var resultado = await _enviarPedidoAdesao(supabase, parametros);
 
       if (resultado['estado'] == 'empresa_nao_encontrada') {
+        if (_entradaPorTelefone) {
+          throw StateError(
+            'Não encontrámos essa empresa. Para pedir a criação de uma nova '
+            'empresa, escolha entrar com email.',
+          );
+        }
         if (!mounted || !await _confirmarCriacaoEmpresa()) return;
-        resultado = Map<String, dynamic>.from(
-          await supabase.rpc(
-            'submeter_solicitacao_empresa_ou_adesao',
-            params: {...parametros, 'p_solicitar_empresa': true},
-          ),
-        );
+        resultado = await _enviarPedidoAdesao(supabase, {
+          ...parametros,
+          'p_solicitar_empresa': true,
+        });
       }
 
       if (resultado['estado'] != 'aguarda_admin' &&
@@ -155,11 +163,16 @@ class _RegistoPageState extends State<RegistoPage> {
       }
 
       if (mounted) {
+        final aguardaProgramador =
+            resultado['estado'] == 'aguarda_programador';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              resultado['estado'] == 'aguarda_programador'
+              aguardaProgramador
                   ? 'Pedido de criação da empresa enviado para aprovação.'
+                  : _entradaPorTelefone
+                  ? 'Pedido enviado. Depois de aprovado, entre com o número '
+                        'de telefone e será levado a definir a password.'
                   : 'Pedido enviado ao administrador da empresa.',
             ),
             backgroundColor: CoresApp.sucesso,
@@ -178,6 +191,36 @@ class _RegistoPageState extends State<RegistoPage> {
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  /// Chama a RPC do pedido de adesão com o método de entrada escolhido.
+  ///
+  /// Enquanto a migração de entrada por telefone não estiver aplicada, repete
+  /// sem `p_metodo_login` para o registo por email continuar a funcionar.
+  Future<Map<String, dynamic>> _enviarPedidoAdesao(
+    SupabaseClient supabase,
+    Map<String, dynamic> parametros,
+  ) async {
+    try {
+      final resposta = await supabase.rpc(
+        'submeter_solicitacao_empresa_ou_adesao',
+        params: {...parametros, 'p_metodo_login': _metodoLogin},
+      );
+      return Map<String, dynamic>.from(resposta);
+    } on PostgrestException catch (e) {
+      if (!funcaoRpcEmFalta(e)) rethrow;
+      if (_entradaPorTelefone) {
+        throw StateError(
+          'A entrada por número de telefone ainda não está ativa na base de '
+          'dados. Aplique a migração 202612141000_login_telefone_cliente.sql.',
+        );
+      }
+      final resposta = await supabase.rpc(
+        'submeter_solicitacao_empresa_ou_adesao',
+        params: parametros,
+      );
+      return Map<String, dynamic>.from(resposta);
     }
   }
 
@@ -293,6 +336,67 @@ class _RegistoPageState extends State<RegistoPage> {
                 );
               },
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Opção de escolha do método de entrada (email ou telefone).
+  Widget _opcaoMetodoLogin({
+    required String valor,
+    required String titulo,
+    required String descricao,
+    required IconData icone,
+  }) {
+    final selecionado = _metodoLogin == valor;
+    return Material(
+      color: selecionado ? CoresApp.neblina : Colors.white,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => setState(() => _metodoLogin = valor),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: selecionado ? CoresApp.azul : CoresApp.borda,
+              width: selecionado ? 1.6 : 1.2,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                selecionado
+                    ? Icons.radio_button_checked_rounded
+                    : Icons.radio_button_off_rounded,
+                color: selecionado ? CoresApp.azul : CoresApp.tintaSuave,
+                size: 22,
+              ),
+              const SizedBox(width: 10),
+              Icon(icone, color: CoresApp.azul, size: 21),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      titulo,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      descricao,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -454,12 +558,64 @@ class _RegistoPageState extends State<RegistoPage> {
                           ),
                         ],
                         onChanged: (val) {
-                          if (val != null) setState(() => _tipoConta = val);
+                          if (val == null) return;
+                          setState(() {
+                            _tipoConta = val;
+                            // A entrada por telefone é exclusiva de clientes.
+                            if (val != 'client') _metodoLogin = 'email';
+                          });
                         },
                       ),
                     ],
                   ),
                 ),
+                if (_tipoConta == 'client') ...[
+                  const SizedBox(height: 14),
+                  CartaoApp(
+                    padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const CabecalhoSeccao(
+                          titulo: 'Entrada na conta',
+                          descricao: 'Escolha como quer iniciar sessão.',
+                          icone: Icons.login_rounded,
+                        ),
+                        const SizedBox(height: 14),
+                        _opcaoMetodoLogin(
+                          valor: 'email',
+                          titulo: 'Email (recomendado)',
+                          descricao:
+                              'Recebe o código de recuperação por email e '
+                              'pode alterar a password sozinho.',
+                          icone: Icons.mark_email_read_outlined,
+                        ),
+                        const SizedBox(height: 10),
+                        _opcaoMetodoLogin(
+                          valor: 'telefone',
+                          titulo: 'Número de telefone',
+                          descricao:
+                              'O administrador aprova a conta e depois o '
+                              'cliente define a password ao entrar com o '
+                              'número.',
+                          icone: Icons.phone_iphone_rounded,
+                        ),
+                        const SizedBox(height: 12),
+                        BannerInformacao(
+                          mensagem: _metodoLogin == 'telefone'
+                              ? 'Recomendamos o email: com o número de '
+                                    'telefone só o administrador pode '
+                                    'autorizar a alteração da password '
+                                    '(10 minutos de cada vez).'
+                              : 'Recomendamos o email: permite recuperar a '
+                                    'password sem depender do administrador '
+                                    'da empresa.',
+                          icone: Icons.info_outline,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 14),
                 CartaoApp(
                   padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
@@ -481,24 +637,57 @@ class _RegistoPageState extends State<RegistoPage> {
                         preencherAutomaticamente: const [AutofillHints.name],
                       ),
                       const SizedBox(height: 12),
-                      _campoObrigatorio(
-                        controller: _emailController,
-                        label: 'Email',
-                        nomeCampo: 'email',
-                        teclado: TextInputType.emailAddress,
-                        icone: Icons.alternate_email_rounded,
-                        preencherAutomaticamente: const [AutofillHints.email],
-                      ),
+                      if (_entradaPorTelefone)
+                        CampoApp(
+                          controlador: _emailController,
+                          rotulo: 'Email de contacto (opcional)',
+                          icone: Icons.alternate_email_rounded,
+                          tipoTeclado: TextInputType.emailAddress,
+                          semSugestoes: true,
+                          preencherAutomaticamente: const [AutofillHints.email],
+                          textoAjuda:
+                              'Opcional. Não é usado para entrar na conta.',
+                          validador: (value) {
+                            final email = value?.trim() ?? '';
+                            if (email.isEmpty) return null;
+                            if (!RegExp(
+                              r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+                            ).hasMatch(email)) {
+                              return 'Introduza um email válido.';
+                            }
+                            return null;
+                          },
+                        )
+                      else
+                        _campoObrigatorio(
+                          controller: _emailController,
+                          label: 'Email',
+                          nomeCampo: 'email',
+                          teclado: TextInputType.emailAddress,
+                          icone: Icons.alternate_email_rounded,
+                          preencherAutomaticamente: const [
+                            AutofillHints.email,
+                          ],
+                        ),
                       const SizedBox(height: 12),
-                      _campoObrigatorio(
-                        controller: _telefoneController,
-                        label: 'Telefone',
-                        nomeCampo: 'o telefone',
-                        teclado: TextInputType.phone,
+                      CampoApp(
+                        controlador: _telefoneController,
+                        rotulo: _entradaPorTelefone
+                            ? 'Número de telefone (para entrar)'
+                            : 'Telefone',
                         icone: Icons.phone_rounded,
+                        tipoTeclado: TextInputType.phone,
                         preencherAutomaticamente: const [
                           AutofillHints.telephoneNumber,
                         ],
+                        textoAjuda: _entradaPorTelefone
+                            ? 'É com este número que vai entrar na conta. '
+                                  'Ex.: 84 123 4567.'
+                            : null,
+                        validador: _entradaPorTelefone
+                            ? validarTelefoneLogin
+                            : (value) =>
+                                  _validarObrigatorio(value, 'o telefone'),
                       ),
                       const SizedBox(height: 12),
                       _campoObrigatorio(

@@ -209,14 +209,16 @@ class PedidoConsolidado {
     Map<String, String> nomesPorId = const {},
   }) {
     final tipoConta = (linha['tipo_conta'] ?? 'client').toString();
+    final metodoLogin = (linha['metodo_login'] ?? 'email').toString();
     final decisorId = linha['decidido_por']?.toString();
+    final entrada = metodoLogin == 'telefone' ? ' · entrada por telefone' : '';
 
     return PedidoConsolidado(
       categoria: CategoriaPedido.adesao,
       id: (linha['id'] ?? '').toString(),
       entidade: 'solicitacoes_adesao',
       referencia: (linha['nome'] ?? linha['email'] ?? 'Adesão').toString(),
-      tipoAcao: 'Adesão de ${rotuloPerfil(tipoConta).toLowerCase()}',
+      tipoAcao: 'Adesão de ${rotuloPerfil(tipoConta).toLowerCase()}$entrada',
       estado: (linha['estado'] ?? 'pendente').toString(),
       perfilSolicitante: rotuloPerfil(tipoConta),
       nomeSolicitante: (linha['nome'] ?? '').toString(),

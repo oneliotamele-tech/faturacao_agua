@@ -498,3 +498,33 @@ Esta secção depende da migração
 tabela mostra apenas os comprovativos e os pedidos e apresenta um aviso de que
 as leituras e os anexos ainda não têm autor registado. Os registos antigos
 (criados antes da migração) não têm autor e são ignorados no relatório.
+
+## Notificações (sino na app, push e lembretes)
+
+O painel tem um **sino** no cabeçalho (todas as contas) com o número de
+notificações por ler. A lista abre em `lib/notificacoes_page.dart` e as
+preferências (ligar/desligar categorias e silenciar lembretes de pagamento
+durante 7 dias) em **Definições → Notificações**
+(`lib/preferencias_notificacao_page.dart`).
+
+- **Base de dados**: `supabase/migrations/202612181000_notificacoes_push.sql`
+  cria `dispositivos_tokens`, `notificacoes` e `preferencias_notificacao`
+  (RLS: cada conta só vê/edita as suas), as RPCs `guardar_token_dispositivo`,
+  `remover_token_dispositivo` e `criar_notificacao`, e triggers que geram
+  notificações quando há faturas emitidas/aprovadas/rejeitadas/pagas,
+  comprovativos submetidos, faturas anexadas, pedidos de alteração, adesões e
+  eliminações.
+- **App**: `lib/main.dart` inicializa o Firebase antes do Supabase;
+  `lib/notificacoes_service.dart` pede permissão, obtém o token FCM, guarda-o
+  no Supabase e ouve mensagens em primeiro plano/abertura; `HomePage` chama o
+  serviço depois do login, mostra um SnackBar quando chega um aviso com a app
+  aberta e limpa o token no logout. Sem permissão de push, o sino continua a
+  funcionar.
+- **Envio e lembretes**: `worker_notificacoes/` (Cloudflare Worker com cron a
+  cada 5 minutos) gera os lembretes de pagamento, envia as notificações
+  pendentes por FCM HTTP v1 e remove tokens inválidos. Guia completo de
+  configuração e deploy em `docs/NOTIFICACOES_PUSH.md` e
+  `worker_notificacoes/README.md`.
+
+Sem a migração aplicada a app continua a funcionar: o sino mostra 0 e os
+ecrãs de notificações apresentam o aviso para aplicar a migração.

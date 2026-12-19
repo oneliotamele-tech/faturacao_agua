@@ -1,0 +1,21 @@
+# Cloudflare Worker que envia as notificações por FCM e gera os lembretes de
+# pagamento (ver README.md nesta pasta).
+#
+# Os segredos NÃO ficam neste ficheiro. Antes do primeiro deploy:
+#   npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+#   npx wrangler secret put FIREBASE_CLIENT_EMAIL
+#   npx wrangler secret put FIREBASE_PRIVATE_KEY
+
+name = "faturacao-agua-notificacoes"
+main = "src/index.js"
+compatibility_date = "2026-12-18"
+workers_dev = true
+
+[vars]
+SUPABASE_URL = "https://hrrfiduoaupeijqiwpux.supabase.co"
+FIREBASE_PROJECT_ID = "faturacao-agua"
+
+# A cada 5 minutos: gera lembretes de pagamento em atraso/próximos do
+# vencimento e envia as notificações com `push_estado = 'pendente'`.
+[triggers]
+crons = ["*/5 * * * *"]

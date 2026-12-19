@@ -1,8 +1,13 @@
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'firebase_options.dart';
 import 'login_page.dart';
+import 'notificacoes_service.dart';
 import 'tema_app.dart';
 
 const supabaseUrl = 'https://hrrfiduoaupeijqiwpux.supabase.co';
@@ -11,6 +16,21 @@ const supabaseAnonKey =
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Firebase primeiro, por causa das notificações push do projeto
+  // `faturacao-agua`. Em plataformas sem configuração (Windows/Linux) o
+  // arranque continua: o resto da app não depende do Firebase.
+  try {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
+    // Mensagens que chegam com a app fechada (Android/iOS).
+    FirebaseMessaging.onBackgroundMessage(notificacoesBackgroundHandler);
+  } catch (erro) {
+    if (kDebugMode) {
+      debugPrint('[firebase] não foi possível inicializar: $erro');
+    }
+  }
 
   // `persistSession: false` garante que a app pede sempre as credenciais ao
   // arrancar: a sessão vive apenas enquanto a app está aberta e nunca é

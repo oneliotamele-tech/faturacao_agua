@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'captura_contador_page.dart';
 import 'anexar_fatura_page.dart';
+import 'alteracao_password_admin.dart';
 import 'editar_registo_dialog.dart';
 import 'fatura_pdf.dart';
 import 'faturas_cliente.dart';
@@ -485,6 +486,65 @@ class _GestaoClienteColaboradorPageState
     }
   }
 
+  /// Botão do administrador: autoriza o cliente a definir uma nova password
+  /// durante 10 minutos (o cliente é levado ao ecrã de alteração ao entrar com
+  /// o telefone ou ao tocar em "Esqueci-me da password").
+  Future<void> _permitirAlteracaoPassword() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      Map<String, dynamic>? cliente;
+      try {
+        cliente = await Supabase.instance.client
+            .from('clientes')
+            .select(
+              'id, profile_id, email, profiles(nome, telefone, email, '
+              'metodo_login)',
+            )
+            .eq('id', widget.clienteId)
+            .maybeSingle();
+      } on PostgrestException catch (e) {
+        // Compatibilidade antes de a migração da entrada por telefone existir.
+        if (e.code != '42703' && !e.message.contains('metodo_login')) {
+          rethrow;
+        }
+        cliente = await Supabase.instance.client
+            .from('clientes')
+            .select('id, profile_id, email, profiles(nome, telefone, email)')
+            .eq('id', widget.clienteId)
+            .maybeSingle();
+      }
+
+      final dados = cliente;
+      if (dados == null) throw Exception('Cliente não encontrado.');
+      final profile = dados['profiles'] is Map
+          ? Map<String, dynamic>.from(dados['profiles'] as Map)
+          : <String, dynamic>{};
+      final profileId = (dados['profile_id'] ?? '').toString();
+      if (profileId.isEmpty) {
+        throw Exception('O cliente não tem uma conta de acesso associada.');
+      }
+      final nome = (profile['nome'] ?? widget.nomeCliente).toString();
+      final metodoLogin = profile['metodo_login']?.toString() ?? 'email';
+      final identificador = metodoLogin == 'telefone'
+          ? (profile['telefone'] ?? '').toString()
+          : (profile['email'] ?? dados['email'] ?? '').toString();
+      if (!mounted) return;
+      await permitirAlteracaoPasswordCliente(
+        context: context,
+        profileId: profileId,
+        nome: nome,
+        identificador: identificador,
+      );
+    } catch (e) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Erro: ${mensagemErroPedido(e)}'),
+          backgroundColor: CoresApp.perigo,
+        ),
+      );
+    }
+  }
+
   /// Explica a regra dos separadores, para não haver dúvidas sobre onde
   /// aparece cada fatura em qualquer dashboard.
   Widget _legendaEstados() {
@@ -637,6 +697,48 @@ class _GestaoClienteColaboradorPageState
                     ),
                   ),
                 ),
+                if (widget.permitirEdicaoDireta) ...[
+                  const SizedBox(height: 10),
+                  Material(
+                    color: Colors.white.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(14),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: _permitirAlteracaoPassword,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 12,
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.key_rounded,
+                              size: 19,
+                              color: Colors.white,
+                            ),
+                            const SizedBox(width: 10),
+                            const Expanded(
+                              child: Text(
+                                'Permitir alterar password (10 min)',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                            const Icon(
+                              Icons.chevron_right_rounded,
+                              size: 20,
+                              color: Colors.white,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
